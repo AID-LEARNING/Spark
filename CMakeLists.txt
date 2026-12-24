@@ -1,6 +1,15 @@
-# spark profiler as an internal Falcon plugin: everything spark needs is fetched here, nothing
-# leaks into the server's own dependency set
+# the spark profiler as an internal Falcon plugin; everything spark needs is fetched here
 cmake_minimum_required(VERSION 3.29)
+project(FalconSpark VERSION 0.6.3 LANGUAGES C CXX)
+
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "FalconSpark builds on Linux only: it links a static libunwind")
+endif ()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # gcc's P1689 dependency scan through ccache emits an unusable depfile: no ccache for these
 # third-party trees (the server keeps its own launcher)
@@ -8,6 +17,13 @@ set(CMAKE_CXX_COMPILER_LAUNCHER "")
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 include(FetchContent)
+
+# the same commit as the one Falcon pins
+set(FALCON_PLUGIN_API_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(falcon_plugin_api
+        GIT_REPOSITORY https://github.com/Falcon-MC/PluginAPI.git
+        GIT_TAG 6cd162b542f42a93ad664e58165d94e835e1a4f1)
+FetchContent_MakeAvailable(falcon_plugin_api)
 
 # the four header-only/library deps spark's CMakeLists find_package()s with no conan here
 FetchContent_Declare(concurrentqueue
@@ -37,6 +53,9 @@ set(SPARK_LIBUNWIND_INSTALL "${SPARK_LIBUNWIND_DIR}/install")
 set(SPARK_LIBUNWIND_STATIC "${SPARK_LIBUNWIND_INSTALL}/lib/libunwind.a")
 set(LIBUNWIND "${SPARK_LIBUNWIND_STATIC}" CACHE FILEPATH "libunwind for cpptrace" FORCE)
 set(LIBUNWIND_INCLUDE_DIRS "${SPARK_LIBUNWIND_INSTALL}/include" CACHE PATH "" FORCE)
+# spark looks for the header while configuring, before the build has made it: the path is given instead
+set(SPARK_LIBUNWIND_INCLUDE_DIR "${SPARK_LIBUNWIND_INSTALL}/include" CACHE PATH "" FORCE)
+file(MAKE_DIRECTORY "${SPARK_LIBUNWIND_INSTALL}/include")
 
 FetchContent_MakeAvailable(concurrentqueue tomlplusplus nlohmann_json cpptrace)
 
@@ -70,6 +89,7 @@ include(ExternalProject)
 set(SPARK_LIBUNWIND_SOURCE "${SPARK_LIBUNWIND_DIR}/src/spark_libunwind")
 ExternalProject_Add(spark_libunwind
         URL https://github.com/libunwind/libunwind/releases/download/v1.8.1/libunwind-1.8.1.tar.gz
+        URL_HASH SHA256=ddf0e32dd5fafe5283198d37e4bf9decf7ba1770b6e7e006c33e6df79e6a6157
         PREFIX "${SPARK_LIBUNWIND_DIR}"
         CONFIGURE_COMMAND "${SPARK_LIBUNWIND_SOURCE}/configure" "--prefix=${SPARK_LIBUNWIND_INSTALL}"
                 "--disable-shared" "--enable-static" "--disable-tests" "--disable-documentation"
@@ -137,4 +157,11 @@ target_include_directories(FalconSpark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
 target_link_libraries(FalconSpark PRIVATE spark_application
         "-Wl,--whole-archive" "${SPARK_LIBUNWIND_STATIC}" "-Wl,--no-whole-archive")
 target_link_options(FalconSpark PRIVATE "-Wl,--as-needed")
-add_dependencies(FalconSpark spark_libunwind)
+set_target_properties(FalconSpark PROPERTIES CXX_STANDARD 20)
+
+# whatever includes libunwind.h waits for the build that makes it
+foreach (target IN ITEMS FalconSpark cpptrace-lib spark_linux_permanent_gateway spark_application)
+    if (TARGET ${target})
+        add_dependencies(${target} spark_libunwind)
+    endif ()
+endforeach ()

@@ -44,8 +44,6 @@ public:
     void runOnMainThread(std::function<void()> task) override;
 
 private:
-    static void trampoline(void *userData);
-
     falcon::internal::Plugin &mPlugin;
 };
 
